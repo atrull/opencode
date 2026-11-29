@@ -1,8 +1,9 @@
 /** @jsxImportSource @opentui/solid */
-import { InputRenderable, TextareaRenderable } from "@opentui/core"
+import { CliRenderEvents, InputRenderable, TextareaRenderable } from "@opentui/core"
 import type { FormFields, LocationRef } from "@opencode/client"
 import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
+import { once } from "node:events"
 import { onMount } from "solid-js"
 import { DialogIntegration } from "../../../src/component/dialog-integration"
 import { ConfigProvider } from "../../../src/config"
@@ -12,11 +13,92 @@ import { Keymap } from "../../../src/context/keymap"
 import { LocationProvider, useLocation } from "../../../src/context/location"
 import { ThemeProvider } from "../../../src/context/theme"
 import { DialogProvider, useDialog } from "../../../src/ui/dialog"
-import { ToastProvider } from "../../../src/ui/toast"
+import { ToastProvider, useToast } from "../../../src/ui/toast"
 import { emptyThemeSource } from "../../fixture/fixture"
-import { createApi, createEventStream, createFetch, json } from "../../fixture/tui-client"
+import { renderLocal } from "../../fixture/local"
+import { createApi, createEventStream, createFetch, directory, json } from "../../fixture/tui-client"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
+
+test("lists integrations with a key in the environment before the popular ones", async () => {
+  await using setup = await renderLocal({
+    fetch: (url) => {
+      if (url.pathname !== "/api/integration") return undefined
+      return json({
+        location: { directory },
+        data: [
+          { id: "opencode", name: "OpenCode Zen", methods: [{ type: "key" }], connections: [] },
+          { id: "openai", name: "OpenAI", methods: [{ type: "key" }], connections: [] },
+          {
+            id: "zai",
+            name: "Z.AI",
+            methods: [{ type: "key" }],
+            connections: [{ type: "env", name: "ZHIPU_API_KEY" }],
+          },
+        ],
+      })
+    },
+  })
+  setup.dialog.replace(() => <DialogIntegration />)
+  await setup.renderOnce()
+  const frame = setup.captureCharFrame()
+  expect(frame).toContain("$ZHIPU_API_KEY")
+  expect(frame.indexOf("Detected in environment")).toBeLessThan(frame.indexOf("Popular"))
+  expect(frame.indexOf("Z.AI")).toBeLessThan(frame.indexOf("OpenAI"))
+})
+
+test("offers the detected environment variable instead of asking for its key", async () => {
+  const requests: string[] = []
+  const connected: (string | undefined)[] = []
+  await using setup = await renderLocal({
+    config: { experimental: { "new-designs": true } },
+    fetch: (url, request) => {
+      if (request.method !== "GET") requests.push(`${request.method} ${url.pathname}`)
+      if (url.pathname === "/api/integration")
+        return json({
+          location: { directory },
+          data: [
+            {
+              id: "zai",
+              name: "Z.AI",
+              methods: [{ type: "key" }],
+              connections: [{ type: "env", name: "ZHIPU_API_KEY" }],
+            },
+          ],
+        })
+      if (url.pathname === "/api/provider")
+        return json({
+          location: { directory },
+          data: [{ id: "zai", name: "Z.AI", integrationID: "zai", activation: "auto", package: "zai" }],
+        })
+      return undefined
+    },
+  })
+  let toast!: ReturnType<typeof useToast>
+  setup.dialog.replace(() => {
+    toast = useToast()
+    return <DialogIntegration onConnected={(id) => connected.push(id)} />
+  })
+  await setup.waitForFrame((frame) => frame.includes("Z.AI"))
+  if (!(setup.renderer.currentFocusedRenderable instanceof InputRenderable))
+    await once(setup.renderer, CliRenderEvents.FOCUSED_RENDERABLE)
+  setup.mockInput.pressEnter()
+  const frame = await setup.waitForFrame((frame) => frame.includes("Use $ZHIPU_API_KEY"))
+  expect(frame).toContain("Keys present in the environment")
+  expect(frame.indexOf("Use $ZHIPU_API_KEY")).toBeLessThan(frame.indexOf("Enter API key"))
+  setup.mockInput.pressEnter()
+  const deadline = Date.now() + 2_000
+  while (connected.length === 0) {
+    if (Date.now() > deadline) throw new Error("Timed out waiting for the connection")
+    await Bun.sleep(10)
+  }
+  expect(connected).toEqual(["zai"])
+  expect(requests).toEqual([])
+  expect(toast.currentToast).toMatchObject({
+    variant: "success",
+    message: "Connected Z.AI with $ZHIPU_API_KEY",
+  })
+})
 
 test("renders account management with an uncategorized add row and marks the active credential", async () => {
   const fixture = await renderIntegration()

@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test"
+import type { IntegrationInfo } from "@opencode/client"
 import { DialogModel } from "../../src/component/dialog-model"
+import type { ModelPreference } from "../../src/model-preference"
 import { model, renderLocal } from "../fixture/local"
 import { directory, json } from "../fixture/tui-client"
 
@@ -121,7 +123,15 @@ test("checks the connection in the session location instead of the launch direct
           data: [
             { id: "opencode", name: "OpenCode", activation: "auto", package: "opencode" },
             ...(inSession
-              ? [{ id: "deepseek", name: "DeepSeek", integrationID: "deepseek", activation: "enabled", package: "deepseek" }]
+              ? [
+                  {
+                    id: "deepseek",
+                    name: "DeepSeek",
+                    integrationID: "deepseek",
+                    activation: "enabled",
+                    package: "deepseek",
+                  },
+                ]
               : []),
           ],
         })
@@ -187,6 +197,76 @@ test("lists every provider of the integration just connected", async () => {
   expect(frame).toContain("Go Model")
   expect(frame).not.toContain("Local Model")
 })
+
+const pinned = {
+  recent: [{ providerID: "anthropic", modelID: "recent" }],
+  favorite: [{ providerID: "anthropic", modelID: "favorite" }],
+}
+
+test.each<{
+  name: string
+  connections: IntegrationInfo["connections"]
+  preferences: Partial<ModelPreference>
+  expected: string[]
+}>([
+  {
+    name: "lists models with a key in the environment after favorites and before recent models",
+    connections: [{ type: "env" as const, name: "ZHIPU_API_KEY" }],
+    preferences: pinned,
+    expected: ["Claude Favorite", "GLM Model", "Claude Recent"],
+  },
+  {
+    name: "keeps providers in name order without a key in the environment",
+    connections: [],
+    preferences: pinned,
+    expected: ["Claude Favorite", "Claude Recent", "Claude Other"],
+  },
+  {
+    name: "lists models with a key in the environment before other and free models",
+    connections: [{ type: "env" as const, name: "ZHIPU_API_KEY" }],
+    preferences: {},
+    expected: ["GLM Model", "Claude Other", "Free"],
+  },
+])("$name", async ({ connections, preferences, expected }) => {
+  await using setup = await renderModels(connections, preferences)
+  const frame = setup.captureCharFrame()
+  const positions = expected.map((title) => frame.indexOf(title))
+  expect(positions.every((position) => position >= 0)).toBe(true)
+  expect(positions).toEqual(positions.toSorted((a, b) => a - b))
+})
+
+async function renderModels(connections: IntegrationInfo["connections"], preferences: Partial<ModelPreference>) {
+  const setup = await renderLocal({
+    config: { experimental: { "new-designs": true } },
+    preferences,
+    models: [
+      { ...model("glm"), providerID: "zai", name: "GLM Model" },
+      { ...model("favorite"), providerID: "anthropic", name: "Claude Favorite" },
+      { ...model("recent"), providerID: "anthropic", name: "Claude Recent" },
+      { ...model("other"), providerID: "anthropic", name: "Claude Other" },
+      { ...model("free"), providerID: "opencode", name: "Free Model", cost: [freeCost] },
+    ],
+    fetch: (url) => {
+      if (url.pathname === "/api/integration")
+        return json({
+          location: { directory },
+          data: [{ id: "zai", name: "Z.AI", methods: [{ type: "key" }], connections }],
+        })
+      if (url.pathname === "/api/provider")
+        return json({
+          location: { directory },
+          data: [
+            { id: "opencode", name: "OpenCode", activation: "auto", package: "opencode" },
+            { id: "anthropic", name: "Anthropic", activation: "enabled", package: "anthropic" },
+            { id: "zai", name: "Z.AI", integrationID: "zai", activation: "enabled", package: "zai" },
+          ],
+        })
+    },
+  })
+  setup.dialog.replace(() => <DialogModel />)
+  await setup.renderOnce()
+  return setup
+}
 
 const freeCost = {
   input: 0,
