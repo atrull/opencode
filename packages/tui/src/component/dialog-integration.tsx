@@ -75,13 +75,19 @@ const SUBMIT = Symbol("submit")
 // Device-flow codes such as "R283-GOUEO"; when present they are copied instead of the URL.
 const OAUTH_CODE = /[A-Z0-9]{4}-[A-Z0-9]{4,5}/
 
+export function hasEnvConnection(integration: IntegrationInfo) {
+  return integration.connections.some((connection) => connection.type === "env")
+}
+
 // OpenCode Go connects through OpenCode, so it's only listed for people who already saved a Go key.
 export function integrationOptions(list: IntegrationInfo[]) {
+  const hasEnv = (integration: IntegrationInfo) => integrationMembers(integration, list).some(hasEnvConnection)
   return list
     .filter((integration) => integration.id !== "opencode-go" || credentialConnections(integration).length > 0)
     .filter((integration) => !list.some((item) => item.id === LISTED_UNDER[integration.id]))
     .toSorted(
       (a, b) =>
+        Number(hasEnv(b)) - Number(hasEnv(a)) ||
         (INTEGRATION_PRIORITY[a.id] ?? 99) - (INTEGRATION_PRIORITY[b.id] ?? 99) ||
         a.name.localeCompare(b.name) ||
         a.id.localeCompare(b.id),
@@ -157,8 +163,11 @@ export function DialogIntegration(
       const choices = connectChoices(members)
       const credentials = members.flatMap(credentialConnections)
       const connections = members.flatMap((member) => member.connections)
-      let category = "Services"
-      if (integration.id in INTEGRATION_PRIORITY) category = "Popular"
+      const category = members.some(hasEnvConnection)
+        ? "Detected in environment"
+        : integration.id in INTEGRATION_PRIORITY
+          ? "Popular"
+          : "Services"
       const status = members.map((member) => member.connections[0]?.status).find((status) => status !== undefined)
       return {
         title: integration.name,
@@ -358,18 +367,46 @@ function selectMethod(
   dialog: ReturnType<typeof useDialog>,
   onConnected?: OnIntegrationConnected,
 ) {
-  if (choices.length === 1) return openMethod(choices[0].integration, choices[0].method, location, dialog, onConnected)
+  const env =
+    credentialConnections(integration).length || !choices.some((choice) => choice.integration.id === integration.id)
+      ? undefined
+      : integration.connections.find((connection) => connection.type === "env")
+  if (choices.length === 1 && !env)
+    return openMethod(choices[0].integration, choices[0].method, location, dialog, onConnected)
   dialog.replace(() => {
     const newDesigns = useNewDesigns()
+    const data = useData()
+    const toast = useToast()
     return (
       <DialogSelect
         title={`Connect ${integration.name}`}
+        description={env ? "Keys present in the environment" : undefined}
         renderFilter={!newDesigns()}
-        options={choices.map((choice) => ({
-          title: choice.method.type === "key" ? (choice.method.label ?? "API key") : choice.method.label,
-          value: choice.method.type === "key" ? "key" : choice.method.id,
-          onSelect: () => openMethod(choice.integration, choice.method, location, dialog, onConnected),
-        }))}
+        options={[
+          ...(env
+            ? [
+                {
+                  title: `Use $${env.name}`,
+                  value: "env",
+                  onSelect: () =>
+                    void connected(
+                      integration,
+                      location,
+                      data,
+                      dialog,
+                      toast,
+                      onConnected,
+                      `Connected ${integration.name} with $${env.name}`,
+                    ),
+                },
+              ]
+            : []),
+          ...choices.map((choice) => ({
+            title: choice.method.type === "key" ? (choice.method.label ?? "Enter API key") : choice.method.label,
+            value: choice.method.type === "key" ? "key" : choice.method.id,
+            onSelect: () => openMethod(choice.integration, choice.method, location, dialog, onConnected),
+          })),
+        ]}
       />
     )
   })
@@ -1404,6 +1441,7 @@ async function connected(
   dialog: ReturnType<typeof useDialog>,
   toast: ReturnType<typeof useToast>,
   onConnected?: OnIntegrationConnected,
+  message?: string,
 ) {
   data.location.integration.invalidate(location)
   data.location.model.invalidate(location)
@@ -1418,7 +1456,7 @@ async function connected(
   const updated = data.location.integration.list(location)?.find((item) => item.id === integration.id)
   const added = updated && credentialConnections(updated).find((connection) => !before.has(connection.id))
   const who = added && !added.label.startsWith(integration.name) ? ` as ${added.label}` : ""
-  toast.show({ variant: "success", message: `Connected ${integration.name}${who}` })
+  toast.show({ variant: "success", message: message ?? `Connected ${integration.name}${who}` })
   if (onConnected) {
     // One integration can serve several providers, such as OpenCode's workspace models and OpenCode Go, so the
     // model picker that follows lists all of them rather than the first.
