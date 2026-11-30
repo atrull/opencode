@@ -4,6 +4,7 @@ import {
   connectionSummary,
   connectMethods,
   credentialConnections,
+  hasEnvConnection,
   integrationOptions,
 } from "../../../../src/component/dialog-integration"
 
@@ -53,6 +54,36 @@ describe("integrationOptions", () => {
         }),
       ]).map((item) => item.id),
     ).toEqual(["opencode"])
+  })
+
+  test("lists integrations with a key in the environment before the popular ones", () => {
+    expect(
+      integrationOptions([
+        integration({ id: "opencode", name: "OpenCode Zen" }),
+        integration({ id: "openai", name: "OpenAI" }),
+        integration({ id: "zhipuai", name: "Zhipu AI", connections: [{ type: "env", name: "ZHIPU_API_KEY" }] }),
+        integration({ id: "zai", name: "Z.AI", connections: [{ type: "env", name: "ZHIPU_API_KEY" }] }),
+        integration({ id: "anthropic", name: "Anthropic", connections: [{ type: "env", name: "ANTHROPIC_API_KEY" }] }),
+      ]).map((item) => item.id),
+    ).toEqual(["anthropic", "zai", "zhipuai", "opencode", "openai"])
+  })
+})
+
+describe("hasEnvConnection", () => {
+  test("is true only for an integration with a detected environment variable", () => {
+    expect(hasEnvConnection(integration({ id: "zai", name: "Z.AI", connections: [] }))).toBe(false)
+    expect(
+      hasEnvConnection(
+        integration({
+          id: "zai",
+          name: "Z.AI",
+          connections: [{ type: "credential", method: "key", id: "cred_1", label: "Work" }],
+        }),
+      ),
+    ).toBe(false)
+    expect(
+      hasEnvConnection(integration({ id: "zai", name: "Z.AI", connections: [{ type: "env", name: "ZHIPU_API_KEY" }] })),
+    ).toBe(true)
   })
 })
 
