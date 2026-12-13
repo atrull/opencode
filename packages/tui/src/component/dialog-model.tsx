@@ -4,7 +4,7 @@ import { createMemo, createSignal, onCleanup, Show } from "solid-js"
 import { useLocal } from "../context/local"
 import { DialogSelect } from "../ui/dialog-select"
 import { DIALOG_LIST_INSET, useDialog } from "../ui/dialog"
-import { DialogIntegration } from "./dialog-integration"
+import { DialogIntegration, hasEnvConnection } from "./dialog-integration"
 import { DialogVariant } from "./dialog-variant"
 import * as fuzzysort from "fuzzysort"
 import { useConnected } from "./use-connected"
@@ -103,6 +103,16 @@ function DialogConnectedModels(props: {
     () => new Map((data.location.provider.list(location.ref) ?? []).map((item) => [item.id, item])),
   )
   const models = createMemo(() => data.location.model.list(location.ref) ?? [])
+  const envProviders = createMemo(() => {
+    const integrations = new Set<string>(
+      (data.location.integration.list(location.ref) ?? []).filter(hasEnvConnection).map((item) => item.id),
+    )
+    return new Set(
+      (data.location.provider.list(location.ref) ?? [])
+        .filter((item) => integrations.has(item.integrationID ?? item.id))
+        .map((item) => item.id),
+    )
+  })
 
   const showExtra = createMemo(() => connected() && !props.integrationID)
 
@@ -213,11 +223,14 @@ function DialogConnectedModels(props: {
 
     if (!connected()) return prioritizeFavorites(listed, favoritePriority)
 
+    const other = listed.filter((option) => !envProviders().has(option.value.providerID))
+
     return [
       ...favoriteOptions,
+      ...listed.filter((option) => envProviders().has(option.value.providerID)),
       ...recentOptions,
-      ...listed.filter((option) => option.category !== "Free"),
-      ...listed.filter((option) => option.category === "Free"),
+      ...other.filter((option) => option.category !== "Free"),
+      ...other.filter((option) => option.category === "Free"),
     ]
   })
 
